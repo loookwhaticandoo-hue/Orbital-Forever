@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Stereoscopic Kinetic Energy Transfer by Raider Nate</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #000; cursor: crosshair; }
+    canvas { display: block; }
+    #controls {
+      position: absolute; top: 10px; left: 10px; z-index: 10;
+      background: rgba(0,0,0,0.85); color: white;
+      padding: 15px; border-radius: 8px; font-family: sans-serif;
+      border: 1px solid rgba(255,255,255,0.2); width: 220px;
+      transition: opacity 0.8s ease; /* Smooth fade effect */
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #controls.hidden {
+      opacity: 0;
+      pointer-events: none; /* Allows clicking through the menu when hidden */
+    }
+    input[type=range] { width: 100%; margin: 10px 0; cursor: pointer; }
+    button { 
+      width: 100%; padding: 8px; background: #444; color: white; 
+      border: none; border-radius: 4px; cursor: pointer; margin-top: 10px;
+    }
+    button:hover { background: #666; }
+    .label-group { display: flex; justify-content: space-between; font-size: 0.9em; }
+    #hint {
+      position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+      color: rgba(255,255,255,0.4); font-size: 12px; font-family: sans-serif;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="controls">
+    <div class="label-group"><span>Gravity</span><span id="gravityValue">5.0</span></div>
+    <input type="range" id="gravitySlider" min="0" max="20" step="0.1" value="5">
+    
+    <div class="label-group"><span>Stereo Depth</span><span id="stereoValue">1.0</span></div>
+    <input type="range" id="stereoSlider" min="0.1" max="10" step="0.1" value="1">
+
+    <div class="label-group"><span>Vibration Base</span><span id="vibeValue">0.05</span></div>
+    <input type="range" id="vibeSlider" min="0" max="0.5" step="0.01" value="0.05">
+    
+    <button id="resetBtn">Reset Simulation</button>
+  </div>
+  <div id="hint">Double-tap background to show menu</div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.133.1/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.133.1/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.133.1/examples/js/effects/StereoEffect.js"></script>
+
+  <script>
+    // --- UI AUTO-FADE LOGIC ---
+    const controlsDiv = document.getElementById('controls');
+    let fadeTimer;
+
+    function resetFadeTimer() {
+      controlsDiv.classList.remove('hidden');
+      clearTimeout(fadeTimer);
+      fadeTimer = setTimeout(() => {
+        controlsDiv.classList.add('hidden');
+      }, 3000);
+    }
+
+    // Interacting with UI keeps it visible
+    controlsDiv.addEventListener('mousemove', (e) => {
+        e.stopPropagation();
+        resetFadeTimer();
+    });
+    controlsDiv.addEventListener('mousedown', (e) => e.stopPropagation());
+
+    // Double click on background to show UI
+    window.addEventListener('dblclick', () => {
+      resetFadeTimer();
+    });
+
+    // Start initial timer
+    resetFadeTimer();
+
+    // --- SCENE SETUP ---
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 1, 30000);
+    camera.position.set(0, 500, 2000);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const effect = new THREE.StereoEffect(renderer);
+    effect.setEyeSeparation(1);
+
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    let G = 5.0;
+    let baseVibe = 0.05;
+    let clock = new THREE.Clock();
+
+    // UI Input Handling
+    document.getElementById('gravitySlider').addEventListener('input', (e) => {
+      G = parseFloat(e.target.value);
+      document.getElementById('gravityValue').textContent = G.toFixed(1);
+    });
+    document.getElementById('stereoSlider').addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      effect.setEyeSeparation(val);
+      document.getElementById('stereoValue').textContent = val.toFixed(1);
+    });
+    document.getElementById('vibeSlider').addEventListener('input', (e) => {
+      baseVibe = parseFloat(e.target.value);
+      document.getElementById('vibeValue').textContent = baseVibe.toFixed(2);
+    });
+    document.getElementById('resetBtn').addEventListener('click', () => {
+      spheres.forEach(s => s.reset());
+    });
+
+    // Starfield
+    const starVertices = [];
+    for (let i = 0; i < 5000; i++) {
+      starVertices.push((Math.random()-0.5)*15000, (Math.random()-0.5)*15000, (Math.random()-0.5)*15000);
+    }
+    const starGeometry = new THREE.BufferGeometry();
+    starGeometry.setAttribute('position', new THREE.Float32BufferAttribute(starVertices, 3));
+    scene.add(new THREE.Points(starGeometry, new THREE.PointsMaterial({ color: 0x555555, size: 2 })));
+
+    // --- PHYSICS ENGINE ---
+    const SPHERE_COUNT = 30;
+    const SOFTENING = 20;
+    const RESTITUTION = 0.8;
+
+    class GravitySphere {
+      constructor() {
+        this.mass = 40 + Math.random() * 120;
+        this.baseRadius = Math.cbrt(this.mass) * 8;
+        
+        const hue = Math.random();
+        this.baseFrequency = 5 + (hue * 25);
+        this.currentFrequency = this.baseFrequency;
+        this.baseColor = new THREE.Color().setHSL(hue, 0.8, 0.6);
+        this.currentColor = this.baseColor.clone();
+        
+        this.impactEnergy = 0;
+
+        this.mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(1, 24, 24),
+          new THREE.MeshPhongMaterial({ color: this.currentColor, shininess: 80 })
+        );
+        this.mesh.scale.setScalar(this.baseRadius);
+        scene.add(this.mesh);
+
+        this.trailPoints = [];
+        const trailGeom = new THREE.BufferGeometry();
+        this.trailLine = new THREE.Line(trailGeom, new THREE.LineBasicMaterial({ color: this.baseColor, transparent: true, opacity: 0.3 }));
+        this.trailLine.frustumCulled = false;
+        scene.add(this.trailLine);
+
+        this.reset();
+      }
+
+      reset() {
+        this.position = new THREE.Vector3((Math.random()-0.5)*1200, (Math.random()-0.5)*1200, (Math.random()-0.5)*1200);
+        this.velocity = new THREE.Vector3((Math.random()-0.5)*5, (Math.random()-0.5)*5, (Math.random()-0.5)*5);
+        this.force = new THREE.Vector3();
+        this.trailPoints = [];
+        this.impactEnergy = 0;
+      }
+
+      onCollide(other) {
+        this.impactEnergy = 1.0; 
+        const mixedFreq = (this.currentFrequency + other.currentFrequency) / 2;
+        this.currentFrequency = THREE.MathUtils.lerp(this.currentFrequency, mixedFreq, 0.5);
+        this.currentColor.lerp(other.baseColor, 0.5);
+      }
+
+      update(dt, time) {
+        const acceleration = this.force.clone().divideScalar(this.mass);
+        this.velocity.add(acceleration.multiplyScalar(dt));
+        this.position.add(this.velocity.clone().multiplyScalar(dt));
+        this.position.multiplyScalar(0.9998);
+        this.force.set(0, 0, 0);
+
+        this.impactEnergy *= 0.95;
+        this.currentFrequency = THREE.MathUtils.lerp(this.currentFrequency, this.baseFrequency, 0.01);
+        this.currentColor.lerp(this.baseColor, 0.05);
+        this.mesh.material.color.copy(this.currentColor);
+
+        const totalVibe = baseVibe + (this.impactEnergy * 0.3);
+        const pulse = 1 + (Math.sin(time * this.currentFrequency) * totalVibe);
+        this.mesh.scale.setScalar(this.baseRadius * pulse);
+        this.mesh.position.copy(this.position);
+
+        this.trailPoints.push(this.position.clone());
+        if (this.trailPoints.length > 50) this.trailPoints.shift();
+        this.trailLine.geometry.setFromPoints(this.trailPoints);
+      }
+    }
+
+    function resolveCollision(s1, s2) {
+      const relPos = new THREE.Vector3().subVectors(s2.position, s1.position);
+      const dist = relPos.length();
+      const minDist = s1.baseRadius + s2.baseRadius;
+
+      if (dist < minDist) {
+        s1.onCollide(s2);
+        s2.onCollide(s1);
+
+        const normal = relPos.normalize();
+        const overlap = minDist - dist;
+        s1.position.sub(normal.clone().multiplyScalar(overlap / 2));
+        s2.position.add(normal.clone().multiplyScalar(overlap / 2));
+
+        const relVel = new THREE.Vector3().subVectors(s1.velocity, s2.velocity);
+        const velAlongNormal = relVel.dot(normal);
+
+        if (velAlongNormal > 0) {
+          const j = -(1 + RESTITUTION) * velAlongNormal / (1/s1.mass + 1/s2.mass);
+          const impulse = normal.multiplyScalar(j);
+          s1.velocity.add(impulse.clone().divideScalar(s1.mass));
+          s2.velocity.sub(impulse.clone().divideScalar(s2.mass));
+        }
+      }
+    }
+
+    let spheres = Array.from({ length: SPHERE_COUNT }, () => new GravitySphere());
+
+    scene.add(new THREE.AmbientLight(0x333333));
+    const sun = new THREE.PointLight(0xffffff, 1.5, 10000);
+    scene.add(sun);
+    camera.add(new THREE.PointLight(0xffffff, 0.5));
+    scene.add(camera);
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = 1.0;
+      const elapsedTime = clock.getElapsedTime();
+
+      for (let i = 0; i < spheres.length; i++) {
+        for (let j = i + 1; j < spheres.length; j++) {
+          const s1 = spheres[i], s2 = spheres[j];
+          const diff = new THREE.Vector3().subVectors(s2.position, s1.position);
+          const rSq = diff.lengthSq() + SOFTENING;
+          const f = diff.normalize().multiplyScalar((G * s1.mass * s2.mass) / rSq);
+          s1.force.add(f);
+          s2.force.sub(f);
+          resolveCollision(s1, s2);
+        }
+      }
+      spheres.forEach(s => s.update(dt, elapsedTime));
+      controls.update();
+      effect.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      effect.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
